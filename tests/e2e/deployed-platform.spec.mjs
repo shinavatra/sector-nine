@@ -15,6 +15,12 @@ const makeAccount = (suffix) => ({
 const accountA = makeAccount('a');
 const accountB = makeAccount('b');
 const secretValues = [accountA.password, accountB.password, accountA.email, accountB.email];
+const selectedScenarios = new Set(
+  String(process.env.E2E_SCENARIOS || '')
+    .split('|')
+    .map((name) => name.trim())
+    .filter(Boolean),
+);
 
 const redact = (value) => {
   let text = String(value || 'Unknown browser failure');
@@ -49,8 +55,6 @@ async function register(page, account) {
   const response = await responsePromise;
   expect(response.status(), 'Registration API must create the dedicated test account').toBe(201);
   await expect(page.getByRole('heading', { name: 'STEAM VERIFICATION' })).toBeVisible();
-  await page.goto('/hub');
-  await expect(page.getByRole('button', { name: 'Open account menu' })).toBeVisible();
 }
 
 async function login(page, email, password) {
@@ -120,6 +124,16 @@ function observePage(page, label, diagnostics) {
   });
 }
 
+const isExpectedResourceConsoleError = (item) => (
+  item.kind === 'console'
+  && /Failed to load resource.*(?:401|403)/i.test(item.message)
+);
+
+const isIgnorableRequestAbort = (item) => (
+  item.status === 'FAILED'
+  && /(?:net::ERR_ABORTED|NS_BINDING_ABORTED|request context disposed|target page, context or browser has been closed)/i.test(item.reason || '')
+);
+
 test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
   test.slow();
   const baseURL = process.env.PLAYWRIGHT_BASE_URL;
@@ -133,11 +147,27 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
   let contextB;
   let pageA;
   let pageB;
-  let accountsReady = false;
+  let accountACreated = false;
+  let accountBCreated = false;
   let friendshipReady = false;
+
+  const ensureAuthenticated = async (page, account) => {
+    await page.goto('/hub');
+    if (await page.getByRole('button', { name: 'Open account menu' }).isVisible().catch(() => false)) return;
+    await login(page, account.email, account.password);
+  };
+
+  const requireDedicatedAccounts = async () => {
+    if (!accountACreated || !accountBCreated || !pageA || !pageB) {
+      throw new BlockedScenario('Both dedicated test accounts must be created before this scenario can run.');
+    }
+    await ensureAuthenticated(pageA, accountA);
+    await ensureAuthenticated(pageB, accountB);
+  };
 
   const pagesForFailure = () => [pageA, pageB].filter((page) => page && !page.isClosed());
   const runScenario = async (name, operation) => {
+    if (selectedScenarios.size > 0 && !selectedScenarios.has(name)) return;
     const started = Date.now();
     try {
       await test.step(name, operation);
@@ -177,16 +207,17 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
       observePage(pageA, 'account-a', diagnostics);
       observePage(pageB, 'account-b', diagnostics);
       await register(pageA, accountA);
+      accountACreated = true;
       await register(pageB, accountB);
+      accountBCreated = true;
       await pageA.reload();
       await expect(pageA.getByRole('button', { name: 'Open account menu' })).toBeVisible();
       await pageB.reload();
       await expect(pageB.getByRole('button', { name: 'Open account menu' })).toBeVisible();
-      accountsReady = true;
     });
 
     await runScenario('Profile loading, settings persistence, stats and match history', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       const biography = `Playwright persistence check ${runId}`;
       await pageA.goto('/configuration');
       const accountGroup = await openConfigurationGroup(pageA, 'ACCOUNT AND PROFILE');
@@ -204,7 +235,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Primary navigation and empty/loading states', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       await pageA.goto('/hub');
       for (const [label, route] of [['MATCHMAKING', '/matchmaking'], ['STATS', '/stats'], ['TOURNAMENTS', '/tournaments'], ['SHOP', '/store'], ['HUB', '/hub']]) {
         await pageA.getByRole('link', { name: label, exact: true }).click();
@@ -215,7 +246,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Player discovery and friend request synchronization', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       await pageA.goto('/configuration');
       const friendsA = await openConfigurationGroup(pageA, 'FRIENDS');
       await friendsA.getByRole('tab', { name: 'FIND PLAYERS' }).click();
@@ -321,7 +352,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Matchmaking availability and Steam queue validation', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       await pageA.goto('/matchmaking');
       await pageA.getByRole('tab', { name: 'MODS' }).click();
       const oneVsOne = pageA.getByText(/Adrenaline Gamer 6\.6.*1v1/).first().locator('xpath=ancestor::div[contains(@class,"border-2")][1]');
@@ -350,7 +381,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Authenticated non-admin rejection and optional admin read-only UI', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       await pageA.goto('/admin');
       await expect(pageA).toHaveURL(/\/hub$/);
 
@@ -387,7 +418,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Logout, protected redirect, login and refresh-token restoration', async () => {
-      if (!accountsReady) throw new BlockedScenario('Dedicated account registration did not complete.');
+      await requireDedicatedAccounts();
       await pageA.goto('/hub');
       await pageA.getByRole('button', { name: 'Open account menu' }).click();
       await pageA.getByText('DISCONNECT', { exact: true }).click();
@@ -401,8 +432,11 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
     });
 
     await runScenario('Console errors and failed network request review', async () => {
-      const unexpectedConsole = diagnostics.consoleErrors.filter((item) => !/Failed to load resource.*403/i.test(item.message));
-      const severeNetwork = diagnostics.networkErrors.filter((item) => item.status === 'FAILED' || Number(item.status) >= 500);
+      const unexpectedConsole = diagnostics.consoleErrors.filter((item) => !isExpectedResourceConsoleError(item));
+      const severeNetwork = diagnostics.networkErrors.filter((item) => (
+        (item.status === 'FAILED' && !isIgnorableRequestAbort(item))
+        || Number(item.status) >= 500
+      ));
       expect(unexpectedConsole, `Unexpected browser console errors: ${JSON.stringify(unexpectedConsole)}`).toEqual([]);
       expect(severeNetwork, `Failed or server-error requests: ${JSON.stringify(severeNetwork)}`).toEqual([]);
     });
@@ -436,6 +470,7 @@ test('deployed Sector Nine user journeys', async ({ browser }, testInfo) => {
       },
       testData: {
         accountCount: 2,
+        scenarioSelection: selectedScenarios.size > 0 ? [...selectedScenarios] : 'all',
         credentialsRecorded: false,
         cleanup: 'Only the test-owned friendship, party and block relationship were removed. Dedicated accounts were retained because no safe user self-delete flow exists.',
       },

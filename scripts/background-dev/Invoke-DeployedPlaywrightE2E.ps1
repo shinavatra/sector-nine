@@ -1,3 +1,7 @@
+param(
+  [string]$Scenarios = ''
+)
+
 $ErrorActionPreference = 'Stop'
 
 $projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -40,6 +44,34 @@ if ([string]::IsNullOrWhiteSpace($frontendCommit) -or $frontendCommit -ne $backe
 $env:PLAYWRIGHT_BASE_URL = "https://$frontendDomain"
 $env:SECTOR_NINE_BACKEND_URL = "https://$backendDomain"
 $env:SECTOR_NINE_DEPLOYED_COMMIT = $frontendCommit
+if ([string]::IsNullOrWhiteSpace($Scenarios)) {
+  Remove-Item Env:E2E_SCENARIOS -ErrorAction SilentlyContinue
+} else {
+  $env:E2E_SCENARIOS = $Scenarios
+}
 
+$runStartedAt = [DateTime]::UtcNow
 & npm.cmd run test:browser:e2e
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$testExitCode = [int]$LASTEXITCODE
+$summaryPath = Join-Path $projectRoot 'test-results\e2e-summary.json'
+
+# The summary is the authoritative per-scenario result. Treat a missing/stale
+# summary or any failed scenario as a failed controlled job even if an
+# intermediate Windows command unexpectedly reports exit code zero.
+if (-not (Test-Path -LiteralPath $summaryPath)) {
+  if ($testExitCode -eq 0) { $testExitCode = 2 }
+} else {
+  $summaryFile = Get-Item -LiteralPath $summaryPath
+  if ($summaryFile.LastWriteTimeUtc -lt $runStartedAt.AddSeconds(-2)) {
+    if ($testExitCode -eq 0) { $testExitCode = 2 }
+  } else {
+    $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+    if (-not [string]::IsNullOrWhiteSpace($Scenarios)) {
+      $expectedScenarioCount = @($Scenarios.Split('|', [System.StringSplitOptions]::RemoveEmptyEntries)).Count
+      if ([int]$summary.totals.executed -ne $expectedScenarioCount -and $testExitCode -eq 0) { $testExitCode = 2 }
+    }
+    if ([int]$summary.totals.failed -gt 0 -and $testExitCode -eq 0) { $testExitCode = 1 }
+  }
+}
+
+exit $testExitCode

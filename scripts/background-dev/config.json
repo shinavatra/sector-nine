@@ -126,6 +126,22 @@
       "arguments": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "D:\\keshaaa\\sector_nine_final\\scripts\\background-dev\\Invoke-DeployedPlaywrightE2E.ps1"],
       "class": "heavy",
       "idleOnly": true
+    },
+    "playwright-e2e-targeted-auth": {
+      "name": "Targeted deployed auth and diagnostics Playwright E2E",
+      "workingDirectory": "D:\\keshaaa\\sector_nine_final",
+      "executable": "powershell.exe",
+      "arguments": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "D:\\keshaaa\\sector_nine_final\\scripts\\background-dev\\Invoke-DeployedPlaywrightE2E.ps1",
+        "-Scenarios",
+        "Registration and session restoration for two dedicated accounts|Console errors and failed network request review"
+      ],
+      "class": "heavy",
+      "idleOnly": true
     }
   }
 }
